@@ -1926,7 +1926,6 @@ function parseOrderHash(){
 (function(){
   var FIX='CSV-FULL-FIX-v1';
   var restored={}; var restoring=false; var lastSavedCsv={}; var saveTimer=null;
-  var cloudLoaded=false; var restoreDone=false; var userEdited=false; // FIX: see below
   function tabNow(){
     try{
       var btn=document.querySelector('nav button[aria-pressed="true"]');
@@ -1949,11 +1948,6 @@ function parseOrderHash(){
   function localKey(tab){ return 'csvFullFix_'+tab; }
   function saveCsv(tab, csv, source){
     if(!csv) return;
-    // FIX (root cause): on every open, the page first shows the EMBEDDED original list.
-    // The 4-sec auto-scrape then saved that embedded list to cloud, overwriting your
-    // newer cloud CSV. So cloud always went back to the first data. Block scrape-saves
-    // until restore is done AND the user actually edited something.
-    if(source==='edit-scrape' && (!restoreDone || !userEdited)) return;
     if(lastSavedCsv[tab]===csv) return;
     lastSavedCsv[tab]=csv;
     try{ localStorage.setItem(localKey(tab), JSON.stringify({csv:csv, at:Date.now(), source:source||''})); }catch(e){}
@@ -1963,7 +1957,7 @@ function parseOrderHash(){
       obj[tab==='food'?'foodCsv':'nonfoodCsv']=csv;
       obj[tab==='food'?'foodAt':'nonfoodAt']=Date.now();
       db.collection('pricelist').doc('csv-full').set(obj,{merge:true}).then(function(){
-        pill('\u2601\uFE0F PRICE LIST saved to Cloud \u2713 '+(tab==='food'?'FOOD':'NON FOOD')+' - will show on other device after Admin login','#1a7a2e');
+        pill('\u2601\uFE0F CSV saved to Cloud \u2713 '+(tab==='food'?'FOOD':'NON FOOD'),'#1a7a2e');
       }).catch(function(){ pill('\u2601\uFE0F CSV saved locally \u2014 Cloud save failed','#b8860b'); });
     } else {
       pill('\u2601\uFE0F CSV saved locally \u2014 Cloud not ready','#b8860b');
@@ -1982,7 +1976,7 @@ function parseOrderHash(){
     var f=inp.files && inp.files[0]; if(!f) return;
     var tab=tabNow();
     var r=new FileReader();
-    r.onload=function(){ userEdited=true; restoreDone=true; saveCsv(tab, String(r.result||''), 'upload'); };
+    r.onload=function(){ saveCsv(tab, String(r.result||''), 'upload'); };
     r.readAsText(f);
   }, true);
   // ---- 2) Also capture manual cell edits: rebuild a full CSV from the visible table ----
@@ -2043,8 +2037,8 @@ function parseOrderHash(){
       var tab=tabNow(); saveCsv(tab, csv, 'edit-scrape');
     }, 4000);
   }
-  document.addEventListener('input', function(e){ if(e.target && e.target.closest && e.target.closest('table.price-table')){ userEdited=true; scheduleScrapeSave(); } }, true);
-  document.addEventListener('change', function(e){ if(e.target && e.target.closest && e.target.closest('table.price-table')){ userEdited=true; scheduleScrapeSave(); } }, true);
+  document.addEventListener('input', function(e){ if(e.target && e.target.closest && e.target.closest('table.price-table')) scheduleScrapeSave(); }, true);
+  document.addEventListener('change', function(e){ if(e.target && e.target.closest && e.target.closest('table.price-table')) scheduleScrapeSave(); }, true);
   // ---- 3) Reset Data must clear the cloud CSV too, otherwise it comes back ----
   document.addEventListener('click', function(e){
     var b=e.target && e.target.closest ? e.target.closest('button') : null;
@@ -2060,24 +2054,19 @@ function parseOrderHash(){
   var cloudCsv={food:'', nonfood:''};
   function loadCloud(){
     var db=dbGet(); if(!db) return;
-    if(cloudLoaded) return;
     db.collection('pricelist').doc('csv-full').get().then(function(doc){
-      var d=(doc.exists?doc.data():null)||{};
-      if(d.foodCsv) cloudCsv.food=d.foodCsv;
-      if(d.nonfoodCsv) cloudCsv.nonfood=d.nonfoodCsv;
-      // FIX: cloud is the truth. Local backup is used ONLY if cloud has nothing for that tab.
-      // Old code filled local BEFORE cloud arrived, then marked that tab restored, so the
-      // stale first-time localStorage copy won forever and cloud was never used.
-      try{
-        ['food','nonfood'].forEach(function(tab){
-          if(!cloudCsv[tab]){ var raw=localStorage.getItem(localKey(tab)); if(raw){ var o=JSON.parse(raw); if(o && o.csv){ cloudCsv[tab]=o.csv; } } }
-        });
-      }catch(e){}
-      if(cloudCsv.food) lastSavedCsv.food=cloudCsv.food;
-      if(cloudCsv.nonfood) lastSavedCsv.nonfood=cloudCsv.nonfood;
-      cloudLoaded=true;
-      if(!cloudCsv.food && !cloudCsv.nonfood) restoreDone=true; // nothing to restore, edits may save
-    }).catch(function(){ cloudLoaded=true; restoreDone=true; });
+      if(doc.exists){ var d=doc.data()||{}; if(d.foodCsv) cloudCsv.food=d.foodCsv; if(d.nonfoodCsv) cloudCsv.nonfood=d.nonfoodCsv;
+        if(cloudCsv.food) lastSavedCsv.food=cloudCsv.food;
+        if(cloudCsv.nonfood) lastSavedCsv.nonfood=cloudCsv.nonfood;
+      }
+    }).catch(function(){});
+    // Local backup fills gaps if cloud is empty / offline
+    try{
+      ['food','nonfood'].forEach(function(tab){
+        var raw=localStorage.getItem(localKey(tab));
+        if(raw){ var o=JSON.parse(raw); if(o && o.csv && !cloudCsv[tab]){ cloudCsv[tab]=o.csv; lastSavedCsv[tab]=o.csv; } }
+      });
+    }catch(e){}
   }
   function findFileInput(){
     var inputs=document.querySelectorAll('input[type="file"][accept*="csv"]');
@@ -2088,54 +2077,87 @@ function parseOrderHash(){
     var iv=setInterval(function(){
       tries++;
       var btns=[].slice.call(document.querySelectorAll('button'));
-      var yes=btns.find(function(b){ return /yes.*replace/i.test((b.textContent||'').trim()); });
+      var yes=btns.find(function(b){ return (b.textContent||'').trim()==='Yes, replace'; });
       if(yes){ clearInterval(iv); yes.click(); pill('\u2601\uFE0F Restored saved CSV \u2713',' #1a7a2e'.trim()); return; }
-      if(tries>80) clearInterval(iv);
+      if(tries>40) clearInterval(iv);
     }, 250);
   }
-  function restoreTab(tab, force){
-    if(restored[tab] && !force) return;
+  function restoreTab(tab){
+    if(restored[tab]) return;
     var csv=cloudCsv[tab]; if(!csv) return;
-    var inp=findFileInput(); if(!inp) return; // not logged into Admin yet - tick() retries
+    var inp=findFileInput(); if(!inp) return;
+    // Don't restore over a list the user already changed this session (e.g. just uploaded)
     restored[tab]=true;
     restoring=true;
     try{
       var file=new File([csv], tab==='food'?'price-list.csv':'non-food-price-list.csv', {type:'text/csv'});
       var dt=new DataTransfer(); dt.items.add(file);
       inp.files=dt.files;
-      // FIX: a plain new Event('change') is ignored by React's onChange.
-      // Use the native value setter + a real InputEvent so React picks up the file.
-      try{ var setter=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set; if(setter) setter.call(inp, ''); }catch(e){}
-      inp.dispatchEvent(new Event('input',{bubbles:true}));
       inp.dispatchEvent(new Event('change',{bubbles:true}));
-      try{ inp.dispatchEvent(new InputEvent('change',{bubbles:true})); }catch(e){}
+      inp.dispatchEvent(new Event('input',{bubbles:true}));
       pill('\u2601\uFE0F Restoring saved CSV\u2026','#111');
       clickYesReplace();
     }catch(e){ restoring=false; }
-    setTimeout(function(){ restoring=false; restoreDone=true; }, 3000);
+    setTimeout(function(){ restoring=false; }, 3000);
   }
-  // Manual fallback: other device, after Admin login, tap this if auto-restore did not run
+  // ---- GITHUB CSV LOAD: single source of truth, no cloud sync needed ----
+  // If you upload price-list.csv next to this HTML on GitHub Pages, every device
+  // loads the SAME file. Same for non-food-price-list.csv.
+  // You can also paste a raw.githubusercontent.com link - it is saved on the device.
+  function ghUrlFor(tab){
+    try{ var custom=localStorage.getItem('githubCsvUrl_'+tab); if(custom) return custom; }catch(e){}
+    return tab==='food' ? './price-list.csv' : './non-food-price-list.csv';
+  }
+  function loadFromGithub(tab, showMsg){
+    var url=ghUrlFor(tab);
+    // Avoid browser cache: always fetch the newest file from GitHub
+    var bust=url+(url.indexOf('?')>=0?'&':'?')+'t='+Date.now();
+    fetch(bust).then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.text(); }).then(function(csv){
+      if(!csv || csv.toUpperCase().indexOf('ITEM NAME')<0) throw new Error('Not a price-list CSV');
+      cloudCsv[tab]=csv; lastSavedCsv[tab]=csv; cloudLoaded=true;
+      if(showMsg) pill('GitHub CSV loaded ('+csv.length+' chars) - restoring...','#1a7a2e');
+      restored[tab]=false; restoreTab(tab, true);
+    }).catch(function(err){
+      if(showMsg) pill('GitHub CSV not found: '+url+' - upload the CSV next to this HTML on GitHub, or tap Set GitHub CSV Link','#b00');
+    });
+  }
+  function setGithubLink(){
+    var tab=tabNow();
+    var cur=ghUrlFor(tab);
+    var next=prompt('GitHub CSV link for '+(tab==='food'?'FOOD':'NON FOOD')+'\n\nPaste raw link, e.g.\nhttps://raw.githubusercontent.com/USERNAME/REPO/main/price-list.csv\n\nOr leave ./price-list.csv to load the CSV uploaded next to this HTML file:', cur);
+    if(next===null) return; next=(next||'').trim(); if(!next) return;
+    try{ localStorage.setItem('githubCsvUrl_'+tab, next); }catch(e){}
+    loadFromGithub(tab, true);
+  }
+  // Auto-try GitHub on load (after Admin login, when the Upload input exists) - only if cloud did not already restore
+  var ghTried={};
   setInterval(function(){
-    if(document.getElementById('cloud-load-btn')) return;
+    if(!findFileInput()) return;
+    var tb=tabNow(); if(ghTried[tb]) return; ghTried[tb]=true;
+    // If cloud already has data, cloud wins. GitHub is the fallback + the manual button.
+    setTimeout(function(){ if(!cloudCsv[tb]) loadFromGithub(tb, false); }, 2000);
+  }, 2000);
+  // Buttons: Load from GitHub + Set GitHub CSV Link
+  setInterval(function(){
+    if(document.getElementById('gh-load-btn')) return;
     var btns=[].slice.call(document.querySelectorAll('button')).filter(function(b){ return /download.*csv|export.*csv/i.test((b.textContent||'').replace(/\s+/g,' ')); });
     if(!btns.length) return;
-    var nb=document.createElement('button'); nb.id='cloud-load-btn'; nb.type='button'; nb.textContent='\u2601\uFE0F Load Cloud List';
-    nb.style.cssText='border:2px solid #111;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:900;cursor:pointer;background:#fff';
-    nb.addEventListener('click', function(){
-      pill('\u2601\uFE0F Loading from Cloud\u2026','#111');
-      cloudLoaded=false; loadCloud();
-      setTimeout(function(){ var tb=tabNow(); if(cloudCsv[tb]) restoreTab(tb, true); else pill('\u2601\uFE0F Cloud is empty for this tab - upload CSV once on the other device','#b00'); }, 1500);
-    });
-    btns[0].parentElement.insertBefore(nb, btns[0].nextSibling);
+    var b1=document.createElement('button'); b1.id='gh-load-btn'; b1.type='button'; b1.textContent='Load CSV from GitHub';
+    b1.style.cssText='border:2px solid #111;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:900;cursor:pointer;background:#111;color:#fff';
+    b1.addEventListener('click', function(){ loadFromGithub(tabNow(), true); });
+    var b2=document.createElement('button'); b2.id='gh-set-btn'; b2.type='button'; b2.textContent='Set GitHub CSV Link';
+    b2.style.cssText='border:2px solid #111;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:900;cursor:pointer;background:#fff';
+    b2.addEventListener('click', setGithubLink);
+    btns[0].parentElement.insertBefore(b1, btns[0].nextSibling);
+    btns[0].parentElement.insertBefore(b2, b1.nextSibling);
   }, 1500);
   // Wait for login + Firebase, then restore current tab; watch tab switches for the other tab
   var started=false;
   function tick(){
     if(!started && dbGet()){ started=true; loadCloud(); }
-    if(started && cloudLoaded && findFileInput()){
+    if(started && findFileInput()){
       var t=tabNow();
       if(cloudCsv[t]) restoreTab(t);
-      else restoreDone=true;
     }
   }
   setInterval(tick, 1500);
