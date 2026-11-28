@@ -1963,7 +1963,7 @@ function parseOrderHash(){
       obj[tab==='food'?'foodCsv':'nonfoodCsv']=csv;
       obj[tab==='food'?'foodAt':'nonfoodAt']=Date.now();
       db.collection('pricelist').doc('csv-full').set(obj,{merge:true}).then(function(){
-        pill('\u2601\uFE0F CSV saved to Cloud \u2713 '+(tab==='food'?'FOOD':'NON FOOD'),'#1a7a2e');
+        pill('\u2601\uFE0F PRICE LIST saved to Cloud \u2713 '+(tab==='food'?'FOOD':'NON FOOD')+' - will show on other device after Admin login','#1a7a2e');
       }).catch(function(){ pill('\u2601\uFE0F CSV saved locally \u2014 Cloud save failed','#b8860b'); });
     } else {
       pill('\u2601\uFE0F CSV saved locally \u2014 Cloud not ready','#b8860b');
@@ -2088,29 +2088,46 @@ function parseOrderHash(){
     var iv=setInterval(function(){
       tries++;
       var btns=[].slice.call(document.querySelectorAll('button'));
-      var yes=btns.find(function(b){ return (b.textContent||'').trim()==='Yes, replace'; });
+      var yes=btns.find(function(b){ return /yes.*replace/i.test((b.textContent||'').trim()); });
       if(yes){ clearInterval(iv); yes.click(); pill('\u2601\uFE0F Restored saved CSV \u2713',' #1a7a2e'.trim()); return; }
-      if(tries>40) clearInterval(iv);
+      if(tries>80) clearInterval(iv);
     }, 250);
   }
-  function restoreTab(tab){
-    if(restored[tab]) return;
+  function restoreTab(tab, force){
+    if(restored[tab] && !force) return;
     var csv=cloudCsv[tab]; if(!csv) return;
-    var inp=findFileInput(); if(!inp) return;
-    // Don't restore over a list the user already changed this session (e.g. just uploaded)
+    var inp=findFileInput(); if(!inp) return; // not logged into Admin yet - tick() retries
     restored[tab]=true;
     restoring=true;
     try{
       var file=new File([csv], tab==='food'?'price-list.csv':'non-food-price-list.csv', {type:'text/csv'});
       var dt=new DataTransfer(); dt.items.add(file);
       inp.files=dt.files;
-      inp.dispatchEvent(new Event('change',{bubbles:true}));
+      // FIX: a plain new Event('change') is ignored by React's onChange.
+      // Use the native value setter + a real InputEvent so React picks up the file.
+      try{ var setter=Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype,'value').set; if(setter) setter.call(inp, ''); }catch(e){}
       inp.dispatchEvent(new Event('input',{bubbles:true}));
+      inp.dispatchEvent(new Event('change',{bubbles:true}));
+      try{ inp.dispatchEvent(new InputEvent('change',{bubbles:true})); }catch(e){}
       pill('\u2601\uFE0F Restoring saved CSV\u2026','#111');
       clickYesReplace();
     }catch(e){ restoring=false; }
     setTimeout(function(){ restoring=false; restoreDone=true; }, 3000);
   }
+  // Manual fallback: other device, after Admin login, tap this if auto-restore did not run
+  setInterval(function(){
+    if(document.getElementById('cloud-load-btn')) return;
+    var btns=[].slice.call(document.querySelectorAll('button')).filter(function(b){ return /download.*csv|export.*csv/i.test((b.textContent||'').replace(/\s+/g,' ')); });
+    if(!btns.length) return;
+    var nb=document.createElement('button'); nb.id='cloud-load-btn'; nb.type='button'; nb.textContent='\u2601\uFE0F Load Cloud List';
+    nb.style.cssText='border:2px solid #111;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:900;cursor:pointer;background:#fff';
+    nb.addEventListener('click', function(){
+      pill('\u2601\uFE0F Loading from Cloud\u2026','#111');
+      cloudLoaded=false; loadCloud();
+      setTimeout(function(){ var tb=tabNow(); if(cloudCsv[tb]) restoreTab(tb, true); else pill('\u2601\uFE0F Cloud is empty for this tab - upload CSV once on the other device','#b00'); }, 1500);
+    });
+    btns[0].parentElement.insertBefore(nb, btns[0].nextSibling);
+  }, 1500);
   // Wait for login + Firebase, then restore current tab; watch tab switches for the other tab
   var started=false;
   function tick(){
