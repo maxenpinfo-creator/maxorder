@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Price List + IMAGES v2</title>
+  <title>Price List + IMAGES FAST v3</title>
   <style>*, ::before, ::after {
   --tw-border-spacing-x: 0;
   --tw-border-spacing-y: 0;
@@ -1926,6 +1926,7 @@ function parseOrderHash(){
 (function(){
   var FIX='CSV-FULL-FIX-v1';
   var restored={}; var restoring=false; var lastSavedCsv={}; var saveTimer=null;
+  var cloudLoaded=false; var restoreDone=false; var userEdited=false; // FIX: see below
   function tabNow(){
     try{
       var btn=document.querySelector('nav button[aria-pressed="true"]');
@@ -1948,6 +1949,11 @@ function parseOrderHash(){
   function localKey(tab){ return 'csvFullFix_'+tab; }
   function saveCsv(tab, csv, source){
     if(!csv) return;
+    // FIX (root cause): on every open, the page first shows the EMBEDDED original list.
+    // The 4-sec auto-scrape then saved that embedded list to cloud, overwriting your
+    // newer cloud CSV. So cloud always went back to the first data. Block scrape-saves
+    // until restore is done AND the user actually edited something.
+    if(source==='edit-scrape' && (!restoreDone || !userEdited)) return;
     if(lastSavedCsv[tab]===csv) return;
     lastSavedCsv[tab]=csv;
     try{ localStorage.setItem(localKey(tab), JSON.stringify({csv:csv, at:Date.now(), source:source||''})); }catch(e){}
@@ -1976,7 +1982,7 @@ function parseOrderHash(){
     var f=inp.files && inp.files[0]; if(!f) return;
     var tab=tabNow();
     var r=new FileReader();
-    r.onload=function(){ saveCsv(tab, String(r.result||''), 'upload'); };
+    r.onload=function(){ userEdited=true; restoreDone=true; saveCsv(tab, String(r.result||''), 'upload'); };
     r.readAsText(f);
   }, true);
   // ---- 2) Also capture manual cell edits: rebuild a full CSV from the visible table ----
@@ -2037,8 +2043,8 @@ function parseOrderHash(){
       var tab=tabNow(); saveCsv(tab, csv, 'edit-scrape');
     }, 4000);
   }
-  document.addEventListener('input', function(e){ if(e.target && e.target.closest && e.target.closest('table.price-table')) scheduleScrapeSave(); }, true);
-  document.addEventListener('change', function(e){ if(e.target && e.target.closest && e.target.closest('table.price-table')) scheduleScrapeSave(); }, true);
+  document.addEventListener('input', function(e){ if(e.target && e.target.closest && e.target.closest('table.price-table')){ userEdited=true; scheduleScrapeSave(); } }, true);
+  document.addEventListener('change', function(e){ if(e.target && e.target.closest && e.target.closest('table.price-table')){ userEdited=true; scheduleScrapeSave(); } }, true);
   // ---- 3) Reset Data must clear the cloud CSV too, otherwise it comes back ----
   document.addEventListener('click', function(e){
     var b=e.target && e.target.closest ? e.target.closest('button') : null;
@@ -2054,19 +2060,24 @@ function parseOrderHash(){
   var cloudCsv={food:'', nonfood:''};
   function loadCloud(){
     var db=dbGet(); if(!db) return;
+    if(cloudLoaded) return;
     db.collection('pricelist').doc('csv-full').get().then(function(doc){
-      if(doc.exists){ var d=doc.data()||{}; if(d.foodCsv) cloudCsv.food=d.foodCsv; if(d.nonfoodCsv) cloudCsv.nonfood=d.nonfoodCsv;
-        if(cloudCsv.food) lastSavedCsv.food=cloudCsv.food;
-        if(cloudCsv.nonfood) lastSavedCsv.nonfood=cloudCsv.nonfood;
-      }
-    }).catch(function(){});
-    // Local backup fills gaps if cloud is empty / offline
-    try{
-      ['food','nonfood'].forEach(function(tab){
-        var raw=localStorage.getItem(localKey(tab));
-        if(raw){ var o=JSON.parse(raw); if(o && o.csv && !cloudCsv[tab]){ cloudCsv[tab]=o.csv; lastSavedCsv[tab]=o.csv; } }
-      });
-    }catch(e){}
+      var d=(doc.exists?doc.data():null)||{};
+      if(d.foodCsv) cloudCsv.food=d.foodCsv;
+      if(d.nonfoodCsv) cloudCsv.nonfood=d.nonfoodCsv;
+      // FIX: cloud is the truth. Local backup is used ONLY if cloud has nothing for that tab.
+      // Old code filled local BEFORE cloud arrived, then marked that tab restored, so the
+      // stale first-time localStorage copy won forever and cloud was never used.
+      try{
+        ['food','nonfood'].forEach(function(tab){
+          if(!cloudCsv[tab]){ var raw=localStorage.getItem(localKey(tab)); if(raw){ var o=JSON.parse(raw); if(o && o.csv){ cloudCsv[tab]=o.csv; } } }
+        });
+      }catch(e){}
+      if(cloudCsv.food) lastSavedCsv.food=cloudCsv.food;
+      if(cloudCsv.nonfood) lastSavedCsv.nonfood=cloudCsv.nonfood;
+      cloudLoaded=true;
+      if(!cloudCsv.food && !cloudCsv.nonfood) restoreDone=true; // nothing to restore, edits may save
+    }).catch(function(){ cloudLoaded=true; restoreDone=true; });
   }
   function findFileInput(){
     var inputs=document.querySelectorAll('input[type="file"][accept*="csv"]');
@@ -2098,15 +2109,16 @@ function parseOrderHash(){
       pill('\u2601\uFE0F Restoring saved CSV\u2026','#111');
       clickYesReplace();
     }catch(e){ restoring=false; }
-    setTimeout(function(){ restoring=false; }, 3000);
+    setTimeout(function(){ restoring=false; restoreDone=true; }, 3000);
   }
   // Wait for login + Firebase, then restore current tab; watch tab switches for the other tab
   var started=false;
   function tick(){
     if(!started && dbGet()){ started=true; loadCloud(); }
-    if(started && findFileInput()){
+    if(started && cloudLoaded && findFileInput()){
       var t=tabNow();
       if(cloudCsv[t]) restoreTab(t);
+      else restoreDone=true;
     }
   }
   setInterval(tick, 1500);
@@ -2194,6 +2206,18 @@ function parseOrderHash(){
   var LS='item-images-v1';
   var store={};
   try{ store=JSON.parse(localStorage.getItem(LS)||'{}')||{}; }catch(e){ store={}; }
+  // FAST v3: separate tiny thumbnails for the list. Full photo stays untouched in store (for viewer + PDF).
+  var TLS='item-images-thumbs-v1'; var thumbs={};
+  try{ thumbs=JSON.parse(localStorage.getItem(TLS)||'{}')||{}; }catch(e){ thumbs={}; }
+  function makeThumb(fullUrl, cb){
+    // Same quality 0.92, only display dimensions reduced (max 300px). Looks identical at 26px in list.
+    try{ var im=new Image(); im.onload=function(){ try{ var sc=Math.min(1, 300/Math.max(im.naturalWidth||im.width,1)); var w=Math.max(1,Math.round((im.naturalWidth||im.width)*sc)); var h=Math.max(1,Math.round((im.naturalHeight||im.height)*sc)); var cv=document.createElement('canvas'); cv.width=w; cv.height=h; cv.getContext('2d').drawImage(im,0,0,w,h); cb(cv.toDataURL('image/jpeg',0.92)); }catch(e){ cb(fullUrl); } }; im.onerror=function(){ cb(fullUrl); }; im.src=fullUrl; }catch(e){ cb(fullUrl); }
+  }
+  function getThumb(name){ var ks=findKeysFor(name); if(ks.length && thumbs[ks[0]]) return thumbs[ks[0]]; var k=keyFor(tabNow(),name); return thumbs[k]||thumbs[keyFor('food',name)]||thumbs[keyFor('nonfood',name)]||''; }
+  function persistThumbs(){ try{ localStorage.setItem(TLS, JSON.stringify(thumbs)); }catch(e){} }
+  // Lazy-load: only set img.src when thumbnail scrolls into view
+  var thumbObserver=null;
+  function observeThumb(img){ try{ if(!thumbObserver){ thumbObserver=new IntersectionObserver(function(es){ es.forEach(function(en){ if(en.isIntersecting){ var el=en.target; if(el.dataset.src){ el.src=el.dataset.src; delete el.dataset.src; } thumbObserver.unobserve(el); } }); },{rootMargin:'200px'}); } if(img.dataset.src) thumbObserver.observe(img); }catch(e){ if(img.dataset.src){ img.src=img.dataset.src; delete img.dataset.src; } } }
   function norm(s){ return String(s||'').replace(/\s+/g,' ').trim(); }
   function tabNow(){
     try{ var b=document.querySelector('nav button[aria-pressed="true"]'); if(b && /NON\s*FOOD/i.test(b.textContent||'')) return 'nonfood'; if(b && /FOOD/i.test(b.textContent||'')) return 'food'; }catch(e){}
@@ -2214,9 +2238,9 @@ function parseOrderHash(){
   }
   function deleteImage(name){
     var ks=findKeysFor(name); var deleted=false;
-    ks.forEach(function(k){ delete store[k]; deleted=true; });
+    ks.forEach(function(k){ delete store[k]; delete thumbs[k]; deleted=true; }); persistThumbs();
     // Also clear the exact tab keys, in case the name had different spacing when saved
-    [tabNow(),'food','nonfood'].forEach(function(tb){ var k=keyFor(tb,name); if(store[k]){ delete store[k]; deleted=true; } });
+    [tabNow(),'food','nonfood'].forEach(function(tb){ var k=keyFor(tb,name); if(store[k]){ delete store[k]; deleted=true; } delete thumbs[k]; });
     return deleted;
   }
   var saveTimer=null;
@@ -2240,7 +2264,7 @@ function parseOrderHash(){
         if(!firebase.apps.length) firebase.initializeApp({apiKey:"AIzaSyDNIFq8lEMCn3hJi2MULjJUY_38V4E6uAk",authDomain:"maxorder-f72c6.firebaseapp.com",projectId:"maxorder-f72c6",storageBucket:"maxorder-f72c6.firebasestorage.app",messagingSenderId:"54241516891",appId:"1:54241516891:web:872dccf89541ec53fe0e7e"});
         cloudLoaded=true;
         firebase.firestore().collection('pricelist').doc('item-images').get().then(function(doc){
-          if(doc.exists && doc.data() && doc.data().images){ var c=doc.data().images; Object.keys(c).forEach(function(k){ if(c[k]) store[k]=c[k]; }); try{ localStorage.setItem(LS, JSON.stringify(store)); }catch(e){} refreshThumbs(); }
+          if(doc.exists && doc.data() && doc.data().images){ var c=doc.data().images; Object.keys(c).forEach(function(k){ if(c[k]) store[k]=c[k]; }); try{ localStorage.setItem(LS, JSON.stringify(store)); }catch(e){} Object.keys(store).forEach(function(k){ if(store[k] && !thumbs[k]) makeThumb(store[k], function(th){ thumbs[k]=th; persistThumbs(); refreshThumbs(); }); }); refreshThumbs(); }
         }).catch(function(){});
       }
     }catch(e){}
@@ -2257,7 +2281,7 @@ function parseOrderHash(){
       var f=fileInput.files && fileInput.files[0]; if(!f || !pendingRow){ fileInput.value=''; return; }
       var row=pendingRow; fileInput.value='';
       var rd=new FileReader();
-      rd.onload=function(){ var url=rd.result; var name=rowName(row); if(!name) return; store[keyFor(tabNow(), name)]=url; persist(); refreshThumbs(); showStatus('✅ Photo saved for "'+name+'"', '#1a7a2e'); };
+      rd.onload=function(){ var url=rd.result; var name=rowName(row); if(!name) return; var k=keyFor(tabNow(), name); store[k]=url; persist(); refreshThumbs(); makeThumb(url, function(th){ thumbs[k]=th; persistThumbs(); refreshThumbs(); }); showStatus('✅ Photo saved for "'+name+'"', '#1a7a2e'); };
       rd.readAsDataURL(f);
     });
     document.body.appendChild(fileInput); return fileInput;
@@ -2289,11 +2313,13 @@ function parseOrderHash(){
     var rows=allRows(); rows.forEach(function(row){ injectRow(row); });
     rows.forEach(function(row){
       var ctl=row.querySelector('.img-ctl'); if(!ctl) return;
-      var old=ctl.querySelector('img.img-thumb'); var url=getImage(rowName(row));
+      var old=ctl.querySelector('img.img-thumb'); var fullUrl=getImage(rowName(row)); var url=getThumb(rowName(row))||fullUrl;
+      // If thumb not yet made (old photos / CSV restore), make it once in background, keep list fast
+      if(fullUrl && !getThumb(rowName(row))){ (function(nm,kk,fu){ makeThumb(fu, function(th){ thumbs[kk]=th; persistThumbs(); refreshThumbs(); }); })(rowName(row), keyFor(tabNow(), rowName(row)), fullUrl); }
       var holder=ctl.firstChild;
-      if(url){
-        if(old){ old.src=url; }
-        else{ var im=document.createElement('img'); im.className='img-thumb'; im.src=url; im.title='Tap to view photo'; im.addEventListener('click', function(ev){ ev.stopPropagation(); var v=document.createElement('div'); v.className='img-viewer'; var big=document.createElement('img'); big.src=url; v.appendChild(big); v.addEventListener('click', function(){ v.remove(); }); document.body.appendChild(v); }); ctl.replaceChild(im, holder); }
+      if(fullUrl){
+        if(old){ if(!old.dataset.src && old.src!==url){ old.dataset.src=url; observeThumb(old); } }
+        else{ var im=document.createElement('img'); im.className='img-thumb'; im.loading='lazy'; im.decoding='async'; im.dataset.src=url; im.title='Tap to view photo'; im.addEventListener('click', function(ev){ ev.stopPropagation(); var v=document.createElement('div'); v.className='img-viewer'; var big=document.createElement('img'); big.src=fullUrl; v.appendChild(big); v.addEventListener('click', function(){ v.remove(); }); document.body.appendChild(v); }); ctl.replaceChild(im, holder); observeThumb(im); }
       } else if(old){ var sp=document.createElement('span'); sp.className='img-thumb empty'; sp.title='No photo yet'; ctl.replaceChild(sp, old); }
     });
     var n=document.querySelectorAll('.img-ctl').length;
@@ -2301,16 +2327,23 @@ function parseOrderHash(){
     else if(allRows().length>0) showStatus('⚠ Table found ('+allRows().length+' rows) but buttons did not attach', '#b8860b');
     else showStatus('⚠ No item table found yet — open the Admin list', '#b00');
   }
-  setInterval(refreshThumbs, 900);
+  setInterval(refreshThumbs, 2500);
   function csvEsc(v){ v=String(v==null?'':v); return /[",\n]/.test(v) ? '"'+v.replace(/"/g,'""')+'"' : v; }
   function buildCsvWithImages(){
-    var lines=[]; lines.push(['Tab','Item','Image'].map(csvEsc).join(','));
+    // FIX: export in the APP'S OWN native format so it can be re-uploaded directly.
+    // Header = real table headers + Image at the END (app ignores unknown columns).
+    // Old format was Tab,Item,Image,... with a 3-col header - app could not parse it back.
+    var table=document.querySelector('table'); var headers=[];
+    if(table){ headers=[].slice.call(table.querySelectorAll('thead th')).map(function(th){ return norm(th.innerText||th.textContent||''); }).filter(Boolean); }
+    if(!headers.length) headers=['ITEM NAME','AVAILABILITY','PURCHASE RATE','CASE QTY'];
+    var lines=[]; lines.push(headers.concat(['Image','Tab']).map(csvEsc).join(','));
     allRows().forEach(function(row){
-      var cells=[].slice.call(row.querySelectorAll('td')).map(function(td){ var c=td.cloneNode(true); var ctl=c.querySelector('.img-ctl'); if(ctl) ctl.remove(); return norm(c.innerText||c.textContent||''); });
+      var cells=[].slice.call(row.querySelectorAll('td')).map(function(td){ var c=td.cloneNode(true); var ctl=c.querySelector('.img-ctl'); if(ctl) ctl.remove(); var sel=c.querySelector('select'); if(sel) return norm(sel.value||''); var inp=c.querySelector('input'); if(inp) return norm(inp.value||''); return norm(c.innerText||c.textContent||''); });
       if(!cells.length || !cells[0]) return;
       if(cells[0].indexOf('No ')===0 && cells[0].indexOf('items yet')>=0) return;
+      while(cells.length<headers.length) cells.push('');
       var img=getImage(cells[0]);
-      lines.push([tabNow(), cells[0], img].map(csvEsc).join(',') + (cells.length>1 ? ','+cells.slice(1).map(csvEsc).join(',') : ''));
+      lines.push(cells.slice(0,headers.length).concat([img||'', tabNow()]).map(csvEsc).join(','));
     });
     return lines.join('\r\n');
   }
@@ -2345,26 +2378,25 @@ function parseOrderHash(){
     if(csvCleaning) return;
     if(!/csv/i.test(inp.accept||'') && !/\.csv/i.test((inp.files&&inp.files[0]&&inp.files[0].name)||'')) return;
     var f=inp.files && inp.files[0]; if(!f) return;
-    e.preventDefault(); e.stopPropagation(); if(e.stopImmediatePropagation) e.stopImmediatePropagation();
+    // FIX: do NOT preventDefault / redispatch - synthetic change events do NOT trigger React's onChange, so the cleaned file never reached the app. Image is now the LAST column, app ignores it, so let the original upload go through.
     var r=new FileReader();
     r.onload=function(){
       var text=String(r.result||'');
       try{
-        var rows=parseCsv(text); if(!rows.length){ redispatch(f); return; }
+        var rows=parseCsv(text); if(!rows.length){ return; }
         var head=rows[0].map(function(h){ return norm(h).toLowerCase(); });
         var imgIdx=head.indexOf('image');
-        if(imgIdx<0){ redispatch(f); return; }
+        if(imgIdx<0){ return; }
         var tabIdx=(head[0]==='tab') ? 0 : -1;
-        var itemIdx=head.indexOf('item'); if(itemIdx<0) itemIdx=1;
+        var itemIdx=-1; head.forEach(function(h,i){ if(h.indexOf('item')>=0 && itemIdx<0) itemIdx=i; }); if(itemIdx<0) itemIdx=1;
         var n=0;
         rows.slice(1).forEach(function(rr){
           var name=norm(rr[itemIdx]||''); var img=rr[imgIdx]||'';
           if(name && img && img.indexOf('data:image')===0){ store[keyFor(tabIdx>=0&&rr[tabIdx]?norm(rr[tabIdx]):tabNow(), name)]=img; n++; }
         });
-        if(n){ persist(); refreshThumbs(); showStatus('✅ '+n+' photos restored from CSV', '#1a7a2e'); }
-        var cleaned=rows.map(function(rr){ var out=[]; rr.forEach(function(v, idx){ if(idx!==imgIdx && idx!==tabIdx) out.push(v); }); return out; }).map(function(rr){ return rr.map(csvEsc).join(','); }).join('\r\n');
-        redispatch(new File([cleaned], f.name.replace(/\.csv$/i,'')+'-clean.csv', {type:'text/csv'}));
-      }catch(err){ redispatch(f); }
+        if(n){ persist(); Object.keys(store).forEach(function(k){ if(store[k] && !thumbs[k]) makeThumb(store[k], function(th){ thumbs[k]=th; persistThumbs(); }); }); refreshThumbs(); showStatus('✅ '+n+' photos restored from CSV', '#1a7a2e'); }
+        // FIX: no cleaning / redispatch needed - original file (with Image as last column) is left for the app to import normally.
+      }catch(err){ return; }
     };
     r.readAsText(f);
     function redispatch(file){
