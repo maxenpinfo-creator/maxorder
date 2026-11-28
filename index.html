@@ -2100,57 +2100,6 @@ function parseOrderHash(){
     }catch(e){ restoring=false; }
     setTimeout(function(){ restoring=false; }, 3000);
   }
-  // ---- GITHUB CSV LOAD: single source of truth, no cloud sync needed ----
-  // If you upload price-list.csv next to this HTML on GitHub Pages, every device
-  // loads the SAME file. Same for non-food-price-list.csv.
-  // You can also paste a raw.githubusercontent.com link - it is saved on the device.
-  function ghUrlFor(tab){
-    try{ var custom=localStorage.getItem('githubCsvUrl_'+tab); if(custom) return custom; }catch(e){}
-    return tab==='food' ? './price-list.csv' : './non-food-price-list.csv';
-  }
-  function loadFromGithub(tab, showMsg){
-    var url=ghUrlFor(tab);
-    // Avoid browser cache: always fetch the newest file from GitHub
-    var bust=url+(url.indexOf('?')>=0?'&':'?')+'t='+Date.now();
-    fetch(bust).then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.text(); }).then(function(csv){
-      if(!csv || csv.toUpperCase().indexOf('ITEM NAME')<0) throw new Error('Not a price-list CSV');
-      cloudCsv[tab]=csv; lastSavedCsv[tab]=csv; cloudLoaded=true;
-      if(showMsg) pill('GitHub CSV loaded ('+csv.length+' chars) - restoring...','#1a7a2e');
-      restored[tab]=false; restoreTab(tab, true);
-    }).catch(function(err){
-      if(showMsg) pill('GitHub CSV not found: '+url+' - upload the CSV next to this HTML on GitHub, or tap Set GitHub CSV Link','#b00');
-    });
-  }
-  function setGithubLink(){
-    var tab=tabNow();
-    var cur=ghUrlFor(tab);
-    var next=prompt('GitHub CSV link for '+(tab==='food'?'FOOD':'NON FOOD')+'\n\nPaste raw link, e.g.\nhttps://raw.githubusercontent.com/USERNAME/REPO/main/price-list.csv\n\nOr leave ./price-list.csv to load the CSV uploaded next to this HTML file:', cur);
-    if(next===null) return; next=(next||'').trim(); if(!next) return;
-    try{ localStorage.setItem('githubCsvUrl_'+tab, next); }catch(e){}
-    loadFromGithub(tab, true);
-  }
-  // Auto-try GitHub on load (after Admin login, when the Upload input exists) - only if cloud did not already restore
-  var ghTried={};
-  setInterval(function(){
-    if(!findFileInput()) return;
-    var tb=tabNow(); if(ghTried[tb]) return; ghTried[tb]=true;
-    // If cloud already has data, cloud wins. GitHub is the fallback + the manual button.
-    setTimeout(function(){ if(!cloudCsv[tb]) loadFromGithub(tb, false); }, 2000);
-  }, 2000);
-  // Buttons: Load from GitHub + Set GitHub CSV Link
-  setInterval(function(){
-    if(document.getElementById('gh-load-btn')) return;
-    var btns=[].slice.call(document.querySelectorAll('button')).filter(function(b){ return /download.*csv|export.*csv/i.test((b.textContent||'').replace(/\s+/g,' ')); });
-    if(!btns.length) return;
-    var b1=document.createElement('button'); b1.id='gh-load-btn'; b1.type='button'; b1.textContent='Load CSV from GitHub';
-    b1.style.cssText='border:2px solid #111;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:900;cursor:pointer;background:#111;color:#fff';
-    b1.addEventListener('click', function(){ loadFromGithub(tabNow(), true); });
-    var b2=document.createElement('button'); b2.id='gh-set-btn'; b2.type='button'; b2.textContent='Set GitHub CSV Link';
-    b2.style.cssText='border:2px solid #111;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:900;cursor:pointer;background:#fff';
-    b2.addEventListener('click', setGithubLink);
-    btns[0].parentElement.insertBefore(b1, btns[0].nextSibling);
-    btns[0].parentElement.insertBefore(b2, b1.nextSibling);
-  }, 1500);
   // Wait for login + Firebase, then restore current tab; watch tab switches for the other tab
   var started=false;
   function tick(){
@@ -2460,25 +2409,44 @@ function parseOrderHash(){
   }
   function pdfEscape(s){ return String(s||'').replace(/[^\x20-\x7E]/g,'?').replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)').slice(0,120); }
   function buildPdf2(pages){
+    // A4, 4 images per page (2x2 grid). Each image shrunk to fit its cell -> much smaller PDF.
     var out=''; var offsets=[];
     function add(s){ out+=s; }
     add('%PDF-1.4\n');
-    var fontId=3+pages.length*3;
+    // Group into sheets of 4
+    var sheets=[]; for(var s=0;s<pages.length;s+=4) sheets.push(pages.slice(s,s+4));
+    var fontId=3+sheets.length*2+sheets.length*4; // after page+content objs, images follow
+    // Layout: objs = 1 catalog, 2 pages, then per sheet: page, content, + up to 4 images
+    // Compute ids dynamically below instead of fixed formula
+    var nextId=3; var sheetObjs=[];
+    sheets.forEach(function(sh){ var pageId=nextId++; var contentId=nextId++; var imgIds=[]; sh.forEach(function(){ imgIds.push(nextId++); }); sheetObjs.push({pageId:pageId, contentId:contentId, imgIds:imgIds, items:sh}); });
+    fontId=nextId++;
     function obj(id, body){ offsets[id]=out.length; add(id+' 0 obj\n'+body+'\nendobj\n'); }
     obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
-    var kids=pages.map(function(_,i){ return (3+i*3)+' 0 R'; }).join(' ');
-    obj(2, '<< /Type /Pages /Kids ['+kids+'] /Count '+pages.length+' >>');
-    pages.forEach(function(pg, i){
-      var pageId=3+i*3, contentId=4+i*3, imgId=5+i*3;
-      var maxW=523, maxH=720, sc=Math.min(maxW/pg.w, maxH/pg.h);
-      var dw=Math.round(pg.w*sc), dh=Math.round(pg.h*sc);
-      var titleH=30;
-      var pageW=dw, pageH=dh+titleH;
-      var content='BT /F1 16 Tf 10 '+(dh+8)+' Td ('+pdfEscape(pg.name)+') Tj ET\nq '+dw+' 0 0 '+dh+' 0 0 cm /Im'+i+' Do Q';
-      obj(pageId, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '+pageW+' '+pageH+'] /Resources << /XObject << /Im'+i+' '+imgId+' 0 R >> /Font << /F1 '+fontId+' 0 R >> >> /Contents '+contentId+' 0 R >>');
-      obj(contentId, '<< /Length '+content.length+' >>\nstream\n'+content+'\nendstream');
-      var bin=''; for(var b=0;b<pg.jpegBytes.length;b++) bin+=String.fromCharCode(pg.jpegBytes[b]);
-      obj(imgId, '<< /Type /XObject /Subtype /Image /Width '+pg.w+' /Height '+pg.h+' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length '+bin.length+' >>\nstream\n'+bin+'\nendstream');
+    var kids=sheetObjs.map(function(o){ return o.pageId+' 0 R'; }).join(' ');
+    obj(2, '<< /Type /Pages /Kids ['+kids+'] /Count '+sheetObjs.length+' >>');
+    sheetObjs.forEach(function(sh, si){
+      var PW=595, PH=842, M=24, GAP=12, TITLE_H=18;
+      var cellW=(PW-M*2-GAP)/2, cellH=(PH-M*2-GAP)/2;
+      var content=''; var xobjs=[];
+      sh.items.forEach(function(pg, j){
+        var col=j%2, row=Math.floor(j/2);
+        var cx=M+col*(cellW+GAP), cyTop=M+row*(cellH+GAP); // from top
+        var maxW=cellW, maxH=cellH-TITLE_H;
+        var sc=Math.min(maxW/pg.w, maxH/pg.h);
+        var dw=Math.round(pg.w*sc), dh=Math.round(pg.h*sc);
+        var ix=cx+Math.round((maxW-dw)/2), iyTop=cyTop+TITLE_H+Math.round((maxH-dh)/2);
+        var iy=PH-iyTop-dh; // PDF y is from bottom
+        content+='BT /F1 11 Tf '+cx+' '+(PH-cyTop-12)+' Td ('+pdfEscape(pg.name)+') Tj ET\n';
+        content+='q '+dw+' 0 0 '+dh+' '+ix+' '+iy+' cm /Im'+si+'_'+j+' Do Q\n';
+        xobjs.push('/Im'+si+'_'+j+' '+sh.imgIds[j]+' 0 R');
+      });
+      obj(sh.pageId, '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 '+PW+' '+PH+'] /Resources << /XObject << '+xobjs.join(' ')+' >> /Font << /F1 '+fontId+' 0 R >> >> /Contents '+sh.contentId+' 0 R >>');
+      obj(sh.contentId, '<< /Length '+content.length+' >>\nstream\n'+content+'\nendstream');
+      sh.items.forEach(function(pg, j){
+        var bin=''; for(var b=0;b<pg.jpegBytes.length;b++) bin+=String.fromCharCode(pg.jpegBytes[b]);
+        obj(sh.imgIds[j], '<< /Type /XObject /Subtype /Image /Width '+pg.w+' /Height '+pg.h+' /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length '+bin.length+' >>\nstream\n'+bin+'\nendstream');
+      });
     });
     obj(fontId, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
     var xrefPos=out.length;
@@ -2514,8 +2482,8 @@ function parseOrderHash(){
       showStatus('Making PDF... photo '+i+' of '+items.length+': '+it.name, '#111');
       loadImg(it.url).then(function(im){
         try{
-          var cv=document.createElement('canvas'); cv.width=im.naturalWidth||im.width; cv.height=im.naturalHeight||im.height;
-          var ctx=cv.getContext('2d'); ctx.drawImage(im, 0, 0);
+          var cv=document.createElement('canvas'); var _sc=Math.min(1, 600/Math.max(im.naturalWidth||im.width,1), 600/Math.max(im.naturalHeight||im.height,1)); cv.width=Math.max(1,Math.round((im.naturalWidth||im.width)*_sc)); cv.height=Math.max(1,Math.round((im.naturalHeight||im.height)*_sc));
+          var ctx=cv.getContext('2d'); ctx.drawImage(im, 0, 0, cv.width, cv.height);
           var jpg=cv.toDataURL('image/jpeg', 0.92);
           var b64=jpg.split(',')[1]; var bin=atob(b64); var arr=new Uint8Array(bin.length); for(var k=0;k<bin.length;k++) arr[k]=bin.charCodeAt(k);
           pages.push({name: it.name, jpegBytes: arr, w: cv.width, h: cv.height});
