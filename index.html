@@ -2354,7 +2354,7 @@ function parseOrderHash(){
     if(!headers.length) headers=['ITEM NAME','AVAILABILITY','PURCHASE RATE','CASE QTY'];
     var lines=[]; lines.push(headers.concat(['Image','Tab']).map(csvEsc).join(','));
     allRows().forEach(function(row){
-      var cells=[].slice.call(row.querySelectorAll('td')).map(function(td){ var c=td.cloneNode(true); var ctl=c.querySelector('.img-ctl'); if(ctl) ctl.remove(); var sel=c.querySelector('select'); if(sel) return norm(sel.value||''); var inp=c.querySelector('input'); if(inp) return norm(inp.value||''); return norm(c.innerText||c.textContent||''); });
+      var cells=[].slice.call(row.querySelectorAll('td')).map(function(td){ var sel=td.querySelector('select'); if(sel) return norm(sel.value||''); var inp=td.querySelector('input'); if(inp) return norm(inp.value||''); var c=td.cloneNode(true); var ctl=c.querySelector('.img-ctl'); if(ctl) ctl.remove(); return norm(c.innerText||c.textContent||''); });
       if(!cells.length || !cells[0]) return;
       if(cells[0].indexOf('No ')===0 && cells[0].indexOf('items yet')>=0) return;
       while(cells.length<headers.length) cells.push('');
