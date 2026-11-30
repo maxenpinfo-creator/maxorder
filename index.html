@@ -2201,34 +2201,6 @@ function parseOrderHash(){
     // Same quality 0.92, only display dimensions reduced (max 300px). Looks identical at 26px in list.
     try{ var im=new Image(); im.onload=function(){ try{ var sc=Math.min(1, 300/Math.max(im.naturalWidth||im.width,1)); var w=Math.max(1,Math.round((im.naturalWidth||im.width)*sc)); var h=Math.max(1,Math.round((im.naturalHeight||im.height)*sc)); var cv=document.createElement('canvas'); cv.width=w; cv.height=h; cv.getContext('2d').drawImage(im,0,0,w,h); cb(cv.toDataURL('image/jpeg',0.92)); }catch(e){ cb(fullUrl); } }; im.onerror=function(){ cb(fullUrl); }; im.src=fullUrl; }catch(e){ cb(fullUrl); }
   }
-  function compressImage(url, cb){
-    try{
-      if(!url || url.indexOf('data:image')!==0 || url.length<120000){ cb(url); return; }
-      var im=new Image();
-      im.onload=function(){
-        try{
-          var sc=Math.min(1, 800/Math.max(im.naturalWidth||im.width,1), 800/Math.max(im.naturalHeight||im.height,1));
-          var cv=document.createElement('canvas'); cv.width=Math.max(1,Math.round((im.naturalWidth||im.width)*sc)); cv.height=Math.max(1,Math.round((im.naturalHeight||im.height)*sc));
-          cv.getContext('2d').drawImage(im,0,0,cv.width,cv.height);
-          cb(cv.toDataURL('image/jpeg',0.70));
-        }catch(e){ cb(url); }
-      };
-      im.onerror=function(){ cb(url); };
-      im.src=url;
-    }catch(e){ cb(url); }
-  }
-  function shrinkStoredImages(){
-    var keys=Object.keys(store), i=0, changed=false;
-    function next(){
-      if(i>=keys.length){ if(changed){ persist(); } return; }
-      var k=keys[i++];
-      if(store[k] && store[k].length>120000){
-        compressImage(store[k], function(c){ if(c && c.length<store[k].length){ store[k]=c; changed=true; } next(); });
-      } else next();
-    }
-    next();
-  }
-  setTimeout(shrinkStoredImages, 3000);
   function getThumb(name){ var ks=findKeysFor(name); if(ks.length && thumbs[ks[0]]) return thumbs[ks[0]]; var k=keyFor(tabNow(),name); return thumbs[k]||thumbs[keyFor('food',name)]||thumbs[keyFor('nonfood',name)]||''; }
   function persistThumbs(){ try{ localStorage.setItem(TLS, JSON.stringify(thumbs)); }catch(e){} }
   // Lazy-load: only set img.src when thumbnail scrolls into view
@@ -2297,7 +2269,7 @@ function parseOrderHash(){
       var f=fileInput.files && fileInput.files[0]; if(!f || !pendingRow){ fileInput.value=''; return; }
       var row=pendingRow; fileInput.value='';
       var rd=new FileReader();
-      rd.onload=function(){ var url=rd.result; var name=rowName(row); if(!name) return; var k=keyFor(tabNow(), name); compressImage(url, function(small){ store[k]=small; persist(); refreshThumbs(); makeThumb(small, function(th){ thumbs[k]=th; persistThumbs(); refreshThumbs(); }); showStatus('✅ Photo saved (compressed) for "'+name+'"', '#1a7a2e'); }); };
+      rd.onload=function(){ var url=rd.result; var name=rowName(row); if(!name) return; var k=keyFor(tabNow(), name); store[k]=url; persist(); refreshThumbs(); makeThumb(url, function(th){ thumbs[k]=th; persistThumbs(); refreshThumbs(); }); showStatus('✅ Photo saved for "'+name+'"', '#1a7a2e'); };
       rd.readAsDataURL(f);
     });
     document.body.appendChild(fileInput); return fileInput;
@@ -2410,7 +2382,7 @@ function parseOrderHash(){
           var name=norm(rr[itemIdx]||''); var img=rr[imgIdx]||'';
           if(name && img && img.indexOf('data:image')===0){ store[keyFor(tabIdx>=0&&rr[tabIdx]?norm(rr[tabIdx]):tabNow(), name)]=img; n++; }
         });
-        if(n){ var _keys=Object.keys(store), _i=0; (function _next(){ if(_i>=_keys.length){ persist(); Object.keys(store).forEach(function(k){ if(store[k] && !thumbs[k]) makeThumb(store[k], function(th){ thumbs[k]=th; persistThumbs(); }); }); refreshThumbs(); showStatus('✅ '+n+' photos restored from CSV (compressed)', '#1a7a2e'); return; } var _k=_keys[_i++]; if(store[_k] && store[_k].length>120000){ compressImage(store[_k], function(c){ if(c) store[_k]=c; _next(); }); } else _next(); })(); }
+        if(n){ persist(); Object.keys(store).forEach(function(k){ if(store[k] && !thumbs[k]) makeThumb(store[k], function(th){ thumbs[k]=th; persistThumbs(); }); }); refreshThumbs(); showStatus('✅ '+n+' photos restored from CSV', '#1a7a2e'); }
         // FIX: no cleaning / redispatch needed - original file (with Image as last column) is left for the app to import normally.
       }catch(err){ return; }
     };
