@@ -2358,7 +2358,7 @@ function parseOrderHash(){
       if(!cells.length || !cells[0]) return;
       if(cells[0].indexOf('No ')===0 && cells[0].indexOf('items yet')>=0) return;
       while(cells.length<headers.length) cells.push('');
-      var img=getImage(cells[0]);
+      var img=store[keyFor(tabNow(), cells[0])] || getImage(cells[0]);
       lines.push(cells.slice(0,headers.length).concat([img||'', tabNow()]).map(csvEsc).join(','));
     });
     return lines.join('\r\n');
@@ -2403,12 +2403,12 @@ function parseOrderHash(){
         var head=rows[0].map(function(h){ return norm(h).toLowerCase(); });
         var imgIdx=head.indexOf('image');
         if(imgIdx<0){ return; }
-        var tabIdx=(head[0]==='tab') ? 0 : -1;
+        var tabIdx=head.indexOf('tab');
         var itemIdx=-1; head.forEach(function(h,i){ if(h.indexOf('item')>=0 && itemIdx<0) itemIdx=i; }); if(itemIdx<0) itemIdx=1;
         var n=0;
         rows.slice(1).forEach(function(rr){
           var name=norm(rr[itemIdx]||''); var img=rr[imgIdx]||'';
-          if(name && img && img.indexOf('data:image')===0){ store[keyFor(tabIdx>=0&&rr[tabIdx]?norm(rr[tabIdx]):tabNow(), name)]=img; n++; }
+          if(name && img && img.indexOf('data:image')===0){ var rowTab=tabIdx>=0?norm(rr[tabIdx]||'').toLowerCase():''; if(rowTab.indexOf('non')>=0) rowTab='nonfood'; else if(rowTab.indexOf('food')>=0) rowTab='food'; else rowTab=tabNow(); store[keyFor(rowTab, name)]=img; n++; }
         });
         if(n){ var _keys=Object.keys(store), _i=0; (function _next(){ if(_i>=_keys.length){ persist(); Object.keys(store).forEach(function(k){ if(store[k] && !thumbs[k]) makeThumb(store[k], function(th){ thumbs[k]=th; persistThumbs(); }); }); refreshThumbs(); showStatus('✅ '+n+' photos restored from CSV (compressed)', '#1a7a2e'); return; } var _k=_keys[_i++]; if(store[_k] && store[_k].length>120000){ compressImage(store[_k], function(c){ if(c) store[_k]=c; _next(); }); } else _next(); })(); }
         // FIX: no cleaning / redispatch needed - original file (with Image as last column) is left for the app to import normally.
@@ -2423,16 +2423,17 @@ function parseOrderHash(){
   function itemsWithImages(){
     var seen={}, out=[];
     allRows().forEach(function(row){
-      var n=rowName(row); if(!n || seen[n]) return; seen[n]=1;
+      var n=rowName(row); var rowKey=tabNow()+'|'+n; if(!n || seen[rowKey]) return; seen[rowKey]=1;
       var cells=row.querySelectorAll('td');
       var availCell=cells[1];
       var availSel=availCell ? availCell.querySelector('select') : null;
       var avail=availSel ? availSel.value : (availCell ? (availCell.innerText||availCell.textContent||'') : '');
       if(avail && avail.indexOf('Out of Stock')>=0) return;
-      var url=getImage(n);
+      var url=store[keyFor(tabNow(), n)] || getImage(n);
       if(url) out.push({name:n, url:url});
     });
-    if(!out.length){ Object.keys(store).forEach(function(k){ if(store[k]) out.push({name:k.split('|').slice(1).join('|'), url:store[k]}); }); }
+    // NO fallback to all stored photos: that ignored availability and showed
+    // Out of Stock photos as available. If no available row has a photo, return empty.
     return out;
   }
   function pdfEscape(s){ return String(s||'').replace(/[^\x20-\x7E]/g,'?').replace(/\\/g,'\\\\').replace(/\(/g,'\\(').replace(/\)/g,'\\)').slice(0,120); }
