@@ -2185,6 +2185,7 @@ function parseOrderHash(){
 .img-add{background:#1a7a2e}.img-add::before{content:"+";color:#fff}
 .img-del{background:#b00}.img-del::before{content:"\00d7";color:#fff}
 #img-pdf-btn{border:2px solid #111;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:900;cursor:pointer;background:#111;color:#fff;white-space:nowrap}
+.img-ctl{display:none!important}#img-csv-btn{display:none!important}
 #img-csv-btn{border:2px solid #111;border-radius:999px;padding:8px 14px;font-size:13px;font-weight:900;cursor:pointer;background:#fff;white-space:nowrap}
 .img-viewer{position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:99999;display:flex;align-items:center;justify-content:center;cursor:zoom-out}
 .img-viewer img{max-width:94vw;max-height:94vh;object-fit:contain;background:#fff;border-radius:8px}
@@ -2302,7 +2303,7 @@ function parseOrderHash(){
     });
     document.body.appendChild(fileInput); return fileInput;
   }
-  function injectRow(row){
+  function injectRow(row){ return; /* image icon near item name removed */
     var cell=row.querySelector('td.item-name-cell') || row.querySelector('td');
     if(!cell || cell.querySelector('.img-ctl')) return;
     var ctl=document.createElement('span'); ctl.className='img-ctl';
@@ -2367,7 +2368,7 @@ function parseOrderHash(){
   // IMPORTANT: do NOT hijack the app's own Download CSV button.
   // That button must keep giving the NORMAL, clean CSV (no images, no large lines).
   // Images live only in the separate backup button below.
-  setInterval(function(){
+  setInterval(function(){ return; /* CSV button for images removed */
     if(document.getElementById('img-csv-btn')) return;
     var btns=[].slice.call(document.querySelectorAll('button')).filter(function(b){ return /download.*csv|export.*csv/i.test(norm(b.textContent||'')); });
     if(!btns.length) return;
